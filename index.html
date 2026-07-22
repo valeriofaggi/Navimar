@@ -110,9 +110,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 .zbtn.on{background:var(--live);color:var(--bg);border-color:transparent}
 #selbox{position:absolute;inset:0;z-index:640;pointer-events:none;display:none}
 #selbox.show{display:block}
-#selframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  width:200px;height:200px;border:2px dashed var(--wp);border-radius:6px;
-  background:rgba(255,180,61,.10);box-shadow:0 0 0 9999px rgba(4,14,20,.28)}
+#selframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:88vw;height:46vh;border:2px solid var(--wp);border-radius:14px;background:rgba(255,180,61,.07);box-shadow:0 0 0 9999px rgba(4,14,20,.34)}
+#selframe.over{border-color:var(--alarm);background:rgba(255,84,104,.10)}
+#selframe.over .cnr{border-color:var(--alarm)}
 #selframe.busy{border-style:solid;background:rgba(255,180,61,.20)}
 #selframe .cnr{position:absolute;width:16px;height:16px;border:3px solid var(--wp)}
 #selframe .c1{top:-3px;left:-3px;border-right:0;border-bottom:0}
@@ -177,8 +177,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <!-- download sheet -->
 <div id="sheet">
   <div class="card">
-    <h2>Scarica aree offline <span class="ver">v10</span></h2>
-    <p>Premi <b>"Seleziona sulla carta"</b>: compare un riquadro fisso al centro, la cui dimensione è già il <b>massimo scaricabile in sicurezza</b> a quello zoom (~5&nbsp;MB). Muovi e ingrandisci la carta sotto di esso, poi premi <b>Scarica</b>. Le aree salvate restano verdi.</p>
+    <h2>Scarica aree offline <span class="ver">v14</span></h2>
+    <p>Come su Google Maps: il riquadro resta <b>fisso sullo schermo</b>. Muovi e ingrandisci la carta per scegliere l&rsquo;area, poi premi <b>Scarica</b>. La risoluzione &egrave; sempre la massima; se l&rsquo;area supera i ~20i ~12&nbsp;MBnbsp;MB il riquadro diventa rosso e devi avvicinare la carta.</p>
     <div class="zsel">Dettaglio massimo:
       <button class="zbtn" data-z="14">z14</button>
       <button class="zbtn" data-z="15">z15</button>
@@ -208,6 +208,7 @@ const HOME=[44.533,14.463], KN=1.943844, NM=1852; // Mali Lošinj (porto base)
 // celle adattive: la dimensione segue lo zoom della carta
 let cellZMax=16, gridOn=false, gridLayer=null;
 let savedAreas=[], dlBusy=false, dlPct=0, dlLastWarn='';
+let avgKB=28, bSum=0, bN=0;   // peso medio reale per tile, misurato
 let map,seamark,base,vesselMarker,accCircle,trackLine,wpMarker,wpLine;
 let track=[],recording=false,waypoint=null,seamarkOn=true;
 let last={lat:null,lng:null,cog:0,sog:0},followMe=true,demo=false,demoTimer=null,orientHeading=null;
@@ -388,11 +389,15 @@ async function fetchStore(layerName,url,z,x,y){
       const r=await fetch(url,{mode:'cors'});
       if(r.status===404)return 'empty';       // tile inesistente: normale su OpenSeaMap
       if(!r.ok)throw 0;
-      await tput(key,await r.blob());return 'ok';
+      const bl=await r.blob();bSum+=bl.size;bN++;await tput(key,bl);return 'ok';
     }catch(e){if(att===0)await new Promise(s=>setTimeout(s,500));}
   }
   return 'err';
 }
+/* Modello Google Maps: il riquadro e' fisso sullo schermo.
+   Muovi e ingrandisci la carta per scegliere l'area; la risoluzione resta al massimo
+   e la stima si aggiorna. Se l'area supera il tetto, il download viene bloccato. */
+const MAXMB=20;
 function boxBounds(){
   const el=document.getElementById('selframe').getBoundingClientRect();
   const m=map.getContainer().getBoundingClientRect();
@@ -400,40 +405,22 @@ function boxBounds(){
   const se=map.containerPointToLatLng([el.right-m.left, el.bottom-m.top]);
   return L.latLngBounds(se,nw);
 }
-/* Il mirino rappresenta la massima area scaricabile in sicurezza a questo zoom.
-   Tetto: ~150 tile per livello (x2 layer) = circa 5 MB, meno di un minuto. */
-const MAXTILES=150;
-function frameSpec(){
-  const mz=map.getZoom(), c=map.getContainer();
-  const MAXPX=Math.min(c.clientWidth*0.86, c.clientHeight*0.58), MINPX=90;
-  const across=Math.sqrt(MAXTILES*0.75);        // tile per lato al dettaglio scelto
-  let zmax=cellZMax, px=0;
-  for(;;){
-    px=across*256/Math.pow(2,zmax-mz);
-    if(px>=MINPX || zmax<=Math.max(9,mz))break;
-    zmax--;                                      // troppo piccolo: riduco il dettaglio
+function boxPlan(){
+  const b=boxBounds(), zmax=cellZMax, zmin=9;
+  let n=0;
+  for(let z=zmin;z<=zmax;z++){
+    const x0=lon2x(b.getWest(),z),x1=lon2x(b.getEast(),z);
+    const y0=lat2y(b.getNorth(),z),y1=lat2y(b.getSouth(),z);
+    n+=(x1-x0+1)*(y1-y0+1);
   }
-  if(px>MAXPX)px=MAXPX;                          // non superare lo schermo
-  return {px:Math.max(MINPX,px), zmax};
+  const tiles=n*2, mb=tiles*avgKB/1024;
+  return {b,zmax,zmin,tiles,mb,ok:mb<=MAXMB};
 }
 function applyFrame(){
-  const f=frameSpec(), el=document.getElementById('selframe');
-  if(!el)return f;
-  el.style.width=f.px+'px';el.style.height=f.px+'px';
-  return f;
-}
-function boxPlan(){
-  const f=applyFrame(), b=boxBounds();
-  const zmin=Math.min(9,map.getZoom());
-  const count=zx=>{let t=0;
-    for(let z=zmin;z<=zx;z++){
-      const x0=lon2x(b.getWest(),z),x1=lon2x(b.getEast(),z);
-      const y0=lat2y(b.getNorth(),z),y1=lat2y(b.getSouth(),z);
-      t+=(x1-x0+1)*(y1-y0+1);}
-    return t;};
-  let zmax=f.zmax,n=count(zmax);
-  while(n>MAXTILES*1.3 && zmax>zmin){zmax--;n=count(zmax);}   // rete di sicurezza
-  return {b,zmax,zmin,tiles:n*2};
+  const p=boxPlan(), el=document.getElementById('selframe');
+  if(el)el.classList.toggle('over',!p.ok);
+  const go=document.getElementById('selGo');if(go)go.disabled=!p.ok||dlBusy;
+  return p;
 }
 function showGrid(){                          // ridisegna le aree già salvate
   if(!gridLayer)gridLayer=L.layerGroup().addTo(map);
@@ -447,11 +434,14 @@ function updateGridTxt(){
   const bar=document.getElementById('gridTxt');if(!bar||!gridOn)return;
   if(dlBusy){bar.textContent=`Scarico… ${dlPct}%`;return;}
   if(dlLastWarn){bar.textContent=dlLastWarn;dlLastWarn='';setTimeout(updateGridTxt,3500);return;}
-  const p=boxPlan();
-  bar.textContent=`Inquadra la zona · z${p.zmax} · ~${Math.max(1,Math.round(p.tiles*0.018))} MB`;
+  const p=applyFrame();
+  const km=(p.b.getEast()-p.b.getWest())*111*Math.cos(p.b.getCenter().lat*Math.PI/180);
+  if(!p.ok){bar.textContent=`Area troppo grande (~${Math.round(p.mb)} MB) · ingrandisci`;return;}
+  bar.textContent=`z${p.zmax} · ${km<10?km.toFixed(1):Math.round(km)} km · ~${p.mb<1?'<1':Math.round(p.mb)} MB`;
 }
 async function downloadBox(){
   if(dlBusy)return;
+  if(!boxPlan().ok){dlLastWarn='Area troppo grande: ingrandisci la carta';updateGridTxt();return;}
   const p=boxPlan();dlBusy=true;dlPct=0;
   document.getElementById('selGo').disabled=true;
   document.getElementById('selframe').classList.add('busy');
@@ -471,9 +461,11 @@ async function downloadBox(){
     done++;if(done%10===0||done===total){dlPct=Math.round(done/total*100);updateGridTxt();}
     await new Promise(s=>setTimeout(s,25));}}
   await Promise.all(Array.from({length:5},worker));
+  if(bN>25){avgKB=(bSum/bN)/1024;sput('avgkb',avgKB);}
   if(errs===0){
     savedAreas.push({s:p.b.getSouth(),w:p.b.getWest(),n:p.b.getNorth(),e:p.b.getEast()});
     sput('areas',savedAreas);
+    dlLastWarn=`Salvato · ${(bSum/1048576).toFixed(1)} MB reali finora`;
   }else dlLastWarn=`${errs} tile mancanti — riprova`;
   dlBusy=false;document.getElementById('selGo').disabled=false;
   document.getElementById('selframe').classList.remove('busy');
@@ -552,6 +544,7 @@ window.addEventListener('resize',sizeCompass);
   const st=await sget('track');if(st&&st.length){track=st;trackLine.setLatLngs(track);}
   const wp=await sget('wp');if(wp)setWaypoint(wp[0],wp[1]);
   const ar=await sget('areas');if(ar&&ar.length)savedAreas=ar;
+  const ak=await sget('avgkb');if(ak&&ak>5)avgKB=ak;
   if('serviceWorker'in navigator){try{await navigator.serviceWorker.register('sw.js');}catch(e){}}
 })();
 </script>

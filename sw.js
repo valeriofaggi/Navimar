@@ -1,7 +1,7 @@
 /* Rotta — service worker v9
    HTML: rete per prima (aggiornamenti immediati), cache come riserva offline.
    Le TILE della mappa restano in IndexedDB, non passano di qui. */
-const SHELL = 'rotta-shell-v10';
+const SHELL = 'rotta-shell-v14';
 const SHELL_FILES = [
   './',
   './index.html',
