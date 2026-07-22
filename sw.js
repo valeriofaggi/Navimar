@@ -1,6 +1,7 @@
-/* Rotta — service worker: mette in cache il guscio dell'app per l'avvio offline.
-   Le TILE della mappa NON stanno qui: sono in IndexedDB (vedi index.html). */
-const SHELL = 'rotta-shell-v8';
+/* Rotta — service worker v9
+   HTML: rete per prima (aggiornamenti immediati), cache come riserva offline.
+   Le TILE della mappa restano in IndexedDB, non passano di qui. */
+const SHELL = 'rotta-shell-v10';
 const SHELL_FILES = [
   './',
   './index.html',
@@ -28,12 +29,25 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
-  const url = e.request.url;
-  // Le tile mappa passano dalla rete/IndexedDB, non dal SW.
+  const req = e.request, url = req.url;
+
+  // tile mappa: gestite da IndexedDB nell'app
   if (url.includes('/tiles.openseamap.org/') || url.includes('tile.openstreetmap.org')) return;
-  e.respondWith(
-    caches.match(e.request).then(hit => hit || fetch(e.request).catch(() =>
-      caches.match('./index.html')
-    ))
-  );
+
+  const isHTML = req.mode === 'navigate' || url.endsWith('.html') || url.endsWith('/');
+
+  if (isHTML) {
+    // RETE PER PRIMA: così una nuova versione si vede subito
+    e.respondWith(
+      fetch(req).then(r => {
+        const copy = r.clone();
+        caches.open(SHELL).then(c => c.put('./index.html', copy)).catch(()=>{});
+        return r;
+      }).catch(() => caches.match('./index.html').then(h => h || caches.match('./')))
+    );
+    return;
+  }
+
+  // resto: cache per prima
+  e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
 });

@@ -111,7 +111,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 #selbox{position:absolute;inset:0;z-index:640;pointer-events:none;display:none}
 #selbox.show{display:block}
 #selframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  width:min(74vw,42vh);aspect-ratio:1;border:2px dashed var(--wp);border-radius:6px;
+  width:200px;height:200px;border:2px dashed var(--wp);border-radius:6px;
   background:rgba(255,180,61,.10);box-shadow:0 0 0 9999px rgba(4,14,20,.28)}
 #selframe.busy{border-style:solid;background:rgba(255,180,61,.20)}
 #selframe .cnr{position:absolute;width:16px;height:16px;border:3px solid var(--wp)}
@@ -177,8 +177,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <!-- download sheet -->
 <div id="sheet">
   <div class="card">
-    <h2>Scarica aree offline <span class="ver">v8</span></h2>
-    <p>Premi <b>"Seleziona sulla carta"</b>: compare un riquadro fisso al centro. <b>Muovi e ingrandisci la carta sotto di esso</b> per inquadrare la zona che ti serve, poi premi <b>Scarica</b>. Le aree già salvate restano verdi.</p>
+    <h2>Scarica aree offline <span class="ver">v10</span></h2>
+    <p>Premi <b>"Seleziona sulla carta"</b>: compare un riquadro fisso al centro, la cui dimensione è già il <b>massimo scaricabile in sicurezza</b> a quello zoom (~5&nbsp;MB). Muovi e ingrandisci la carta sotto di esso, poi premi <b>Scarica</b>. Le aree salvate restano verdi.</p>
     <div class="zsel">Dettaglio massimo:
       <button class="zbtn" data-z="14">z14</button>
       <button class="zbtn" data-z="15">z15</button>
@@ -267,7 +267,8 @@ function initMap(){
   trackLine=L.polyline([],{color:cv('--live'),weight:3,opacity:.85}).addTo(map);
   map.on('movestart',()=>{followMe=false;});
   map.on('click',e=>{if(gridOn)return;setWaypoint(e.latlng.lat,e.latlng.lng);});
-  map.on('moveend',()=>{if(gridOn)updateGridTxt();});
+  map.on('moveend',()=>{if(gridOn){applyFrame();updateGridTxt();}});
+  map.on('zoom',()=>{if(gridOn)applyFrame();});
   map.on('move',()=>{if(gridOn&&!dlBusy)updateGridTxt();});
 }
 function cv(v){return getComputedStyle(document.body).getPropertyValue(v).trim();}
@@ -399,19 +400,40 @@ function boxBounds(){
   const se=map.containerPointToLatLng([el.right-m.left, el.bottom-m.top]);
   return L.latLngBounds(se,nw);
 }
-/* sceglie lo zoom max che tiene il download sotto il tetto di sicurezza */
+/* Il mirino rappresenta la massima area scaricabile in sicurezza a questo zoom.
+   Tetto: ~150 tile per livello (x2 layer) = circa 5 MB, meno di un minuto. */
+const MAXTILES=150;
+function frameSpec(){
+  const mz=map.getZoom(), c=map.getContainer();
+  const MAXPX=Math.min(c.clientWidth*0.86, c.clientHeight*0.58), MINPX=90;
+  const across=Math.sqrt(MAXTILES*0.75);        // tile per lato al dettaglio scelto
+  let zmax=cellZMax, px=0;
+  for(;;){
+    px=across*256/Math.pow(2,zmax-mz);
+    if(px>=MINPX || zmax<=Math.max(9,mz))break;
+    zmax--;                                      // troppo piccolo: riduco il dettaglio
+  }
+  if(px>MAXPX)px=MAXPX;                          // non superare lo schermo
+  return {px:Math.max(MINPX,px), zmax};
+}
+function applyFrame(){
+  const f=frameSpec(), el=document.getElementById('selframe');
+  if(!el)return f;
+  el.style.width=f.px+'px';el.style.height=f.px+'px';
+  return f;
+}
 function boxPlan(){
-  const b=boxBounds(), CAP=150;              // x2 layer = ~5 MB max
-  let zmax=Math.min(cellZMax, map.getZoom()+3), n=0;
+  const f=applyFrame(), b=boxBounds();
+  const zmin=Math.min(9,map.getZoom());
   const count=zx=>{let t=0;
-    for(let z=Math.min(9,map.getZoom());z<=zx;z++){
+    for(let z=zmin;z<=zx;z++){
       const x0=lon2x(b.getWest(),z),x1=lon2x(b.getEast(),z);
       const y0=lat2y(b.getNorth(),z),y1=lat2y(b.getSouth(),z);
       t+=(x1-x0+1)*(y1-y0+1);}
     return t;};
-  n=count(zmax);
-  while(n>CAP && zmax>Math.min(9,map.getZoom())){zmax--;n=count(zmax);}
-  return {b,zmax,zmin:Math.min(9,map.getZoom()),tiles:n*2};
+  let zmax=f.zmax,n=count(zmax);
+  while(n>MAXTILES*1.3 && zmax>zmin){zmax--;n=count(zmax);}   // rete di sicurezza
+  return {b,zmax,zmin,tiles:n*2};
 }
 function showGrid(){                          // ridisegna le aree già salvate
   if(!gridLayer)gridLayer=L.layerGroup().addTo(map);
@@ -511,14 +533,14 @@ document.getElementById('dlGrid').onclick=()=>{
   else uiOpen('grid');
   gridOn=true;showGrid();
   document.getElementById('selbox').classList.add('show');
-  document.getElementById('gridbar').classList.add('show');updateGridTxt();
+  document.getElementById('gridbar').classList.add('show');applyFrame();updateGridTxt();
 };
 document.getElementById('selGo').onclick=downloadBox;
 document.getElementById('gridDone').onclick=uiBack;
 document.getElementById('dlClear').onclick=async()=>{await tclear();savedAreas=[];sput('areas',[]);if(gridOn)showGrid();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
 document.querySelectorAll('.zbtn').forEach(btn=>btn.onclick=()=>{
   document.querySelectorAll('.zbtn').forEach(b=>b.classList.remove('on'));
-  btn.classList.add('on');cellZMax=+btn.dataset.z;if(gridOn)updateGridTxt();});
+  btn.classList.add('on');cellZMax=+btn.dataset.z;if(gridOn){applyFrame();updateGridTxt();}});
 window.addEventListener('resize',sizeCompass);
 
 /* ---------- boot ---------- */
