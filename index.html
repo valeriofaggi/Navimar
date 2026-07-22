@@ -103,15 +103,30 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 #progWrap.show{display:block}
 #progBar{height:100%;width:0;background:var(--live);transition:width .2s}
 #progTxt{font-size:12px;color:var(--dim);font-family:"Martian Mono";min-height:16px}
+.ver{font-size:12px;color:var(--dim);font-family:"Martian Mono";font-weight:600;margin-left:6px}
 .zsel{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);margin:2px 0 14px}
 .zbtn{padding:7px 12px;border-radius:9px;border:1px solid var(--line);background:transparent;
   color:var(--ink);font-family:"Martian Mono";font-size:13px;font-weight:600;cursor:pointer}
 .zbtn.on{background:var(--live);color:var(--bg);border-color:transparent}
+#selbox{position:absolute;inset:0;z-index:640;pointer-events:none;display:none}
+#selbox.show{display:block}
+#selframe{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(74vw,42vh);aspect-ratio:1;border:2px dashed var(--wp);border-radius:6px;
+  background:rgba(255,180,61,.10);box-shadow:0 0 0 9999px rgba(4,14,20,.28)}
+#selframe.busy{border-style:solid;background:rgba(255,180,61,.20)}
+#selframe .cnr{position:absolute;width:16px;height:16px;border:3px solid var(--wp)}
+#selframe .c1{top:-3px;left:-3px;border-right:0;border-bottom:0}
+#selframe .c2{top:-3px;right:-3px;border-left:0;border-bottom:0}
+#selframe .c3{bottom:-3px;left:-3px;border-right:0;border-top:0}
+#selframe .c4{bottom:-3px;right:-3px;border-left:0;border-top:0}
 #gridbar{position:absolute;left:50%;transform:translateX(-50%);top:calc(74px + env(safe-area-inset-top));
   z-index:700;display:none;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);
   border-radius:12px;padding:8px 10px 8px 14px;box-shadow:var(--shadow);font-size:13px;max-width:92vw}
 #gridbar.show{display:flex}
 #gridbar b{color:var(--wp);font-family:"Martian Mono"}
+#selGo{background:var(--wp);color:#3a2600;border:none;border-radius:9px;padding:7px 14px;
+  font-family:"Barlow Semi Condensed";font-weight:700;font-size:14px;cursor:pointer}
+#selGo:disabled{opacity:.45}
 #gridDone{background:var(--live);color:var(--bg);border:none;border-radius:9px;padding:7px 14px;
   font-family:"Barlow Semi Condensed";font-weight:700;font-size:14px;cursor:pointer}
 
@@ -131,7 +146,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <div id="compass"><canvas id="compassCanvas"></canvas></div>
 <div id="status"><span id="gpsdot"></span><span id="statusTxt">GPS in attesa</span></div>
 <div id="demoBadge">◈ DEMO</div>
-<div id="gridbar"><span id="gridTxt">Tocca i riquadri da scaricare</span><button id="gridDone">Fine</button></div>
+<div id="selbox"><div id="selframe"><i class="cnr c1"></i><i class="cnr c2"></i><i class="cnr c3"></i><i class="cnr c4"></i></div></div>
+<div id="gridbar"><span id="gridTxt">Inquadra la zona</span><button id="selGo">Scarica</button><button id="gridDone">Fine</button></div>
 
 <div id="tools">
   <div class="btn" id="btnCenter" title="Centra"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div>
@@ -161,8 +177,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <!-- download sheet -->
 <div id="sheet">
   <div class="card">
-    <h2>Scarica aree offline</h2>
-    <p>Tocca "Seleziona sulla carta": compare una griglia di riquadri sulla zona inquadrata. Tocca i riquadri che ti servono per salvarli a tutto zoom, uno alla volta (~10&nbsp;MB l'uno). I riquadri verdi sono già in memoria.</p>
+    <h2>Scarica aree offline <span class="ver">v8</span></h2>
+    <p>Premi <b>"Seleziona sulla carta"</b>: compare un riquadro fisso al centro. <b>Muovi e ingrandisci la carta sotto di esso</b> per inquadrare la zona che ti serve, poi premi <b>Scarica</b>. Le aree già salvate restano verdi.</p>
     <div class="zsel">Dettaglio massimo:
       <button class="zbtn" data-z="14">z14</button>
       <button class="zbtn" data-z="15">z15</button>
@@ -190,8 +206,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 "use strict";
 const HOME=[44.533,14.463], KN=1.943844, NM=1852; // Mali Lošinj (porto base)
 // celle adattive: la dimensione segue lo zoom della carta
-let cellZMax=16, gridOn=false, gridLayer=null, cellsDone=[];
-let gridRects={}, dlQueue=[], dlCurrent=null, dlBusy=false, dlPct=0, dlLastWarn='';
+let cellZMax=16, gridOn=false, gridLayer=null;
+let savedAreas=[], dlBusy=false, dlPct=0, dlLastWarn='';
 let map,seamark,base,vesselMarker,accCircle,trackLine,wpMarker,wpLine;
 let track=[],recording=false,waypoint=null,seamarkOn=true;
 let last={lat:null,lng:null,cog:0,sog:0},followMe=true,demo=false,demoTimer=null,orientHeading=null;
@@ -251,7 +267,8 @@ function initMap(){
   trackLine=L.polyline([],{color:cv('--live'),weight:3,opacity:.85}).addTo(map);
   map.on('movestart',()=>{followMe=false;});
   map.on('click',e=>{if(gridOn)return;setWaypoint(e.latlng.lat,e.latlng.lng);});
-  map.on('moveend',()=>{if(gridOn)showGrid();});
+  map.on('moveend',()=>{if(gridOn)updateGridTxt();});
+  map.on('move',()=>{if(gridOn&&!dlBusy)updateGridTxt();});
 }
 function cv(v){return getComputedStyle(document.body).getPropertyValue(v).trim();}
 
@@ -362,32 +379,6 @@ function lon2x(lon,z){return Math.floor((lon+180)/360*2**z);}
 function lat2y(lat,z){return Math.floor((1-Math.log(Math.tan(toR(lat))+1/Math.cos(toR(lat)))/Math.PI)/2*2**z);}
 function x2lon(x,z){return x/2**z*360-180;}
 function y2lat(y,z){const n=Math.PI-2*Math.PI*y/2**z;return 180/Math.PI*Math.atan(0.5*(Math.exp(n)-Math.exp(-n)));}
-function gridZ(){return Math.max(4,Math.min(14,map.getZoom()+1));}
-function cellBounds(gz,gx,gy){return L.latLngBounds([y2lat(gy+1,gz),x2lon(gx,gz)],[y2lat(gy,gz),x2lon(gx+1,gz)]);}
-function zRange(gz){return [Math.min(9,gz), Math.min(cellZMax,gz+3)];}
-function cellMb(gz){const[a,b]=zRange(gz);let n=0;
-  for(let z=a;z<=b;z++)n+=Math.max(1,4**(z-gz));
-  return (n*2*0.018);}
-function cellState(id){
-  if(cellsDone.includes(id))return 'done';
-  const [gz,gx,gy]=id.split('_').map(Number);
-  for(const d of cellsDone){const p=d.split('_').map(Number);if(p.length!==3)continue;
-    const[dz,dx,dy]=p;
-    if(dz<gz){const s=gz-dz;if((gx>>s)===dx&&(gy>>s)===dy)return 'done';}}
-  if(dlCurrent===id)return 'busy';
-  if(dlQueue.includes(id))return 'queued';
-  for(const d of cellsDone){const p=d.split('_').map(Number);if(p.length!==3)continue;
-    const[dz,dx,dy]=p;
-    if(dz>gz){const s=dz-gz;if((dx>>s)===gx&&(dy>>s)===gy)return 'partial';}}
-  return 'idle';
-}
-function cellStyle(st){
-  if(st==='done')   return {color:cv('--live'),weight:1,fillColor:cv('--live'),fillOpacity:.32,dashArray:null};
-  if(st==='busy')   return {color:cv('--wp'),weight:3,fillColor:cv('--wp'),fillOpacity:.30,dashArray:null};
-  if(st==='queued') return {color:cv('--wp'),weight:2,fillColor:cv('--wp'),fillOpacity:.16,dashArray:null};
-  if(st==='partial')return {color:cv('--live'),weight:1,dashArray:'3 5',fillColor:cv('--live'),fillOpacity:.10};
-  return {color:cv('--wp'),weight:1,dashArray:'4 4',fillColor:cv('--wp'),fillOpacity:.06};
-}
 async function fetchStore(layerName,url,z,x,y){
   const key=layerName+'/'+z+'/'+x+'/'+y;
   const ex=await tget(key);if(ex)return 'ok';
@@ -401,73 +392,73 @@ async function fetchStore(layerName,url,z,x,y){
   }
   return 'err';
 }
-function showGrid(){
+function boxBounds(){
+  const el=document.getElementById('selframe').getBoundingClientRect();
+  const m=map.getContainer().getBoundingClientRect();
+  const nw=map.containerPointToLatLng([el.left-m.left, el.top-m.top]);
+  const se=map.containerPointToLatLng([el.right-m.left, el.bottom-m.top]);
+  return L.latLngBounds(se,nw);
+}
+/* sceglie lo zoom max che tiene il download sotto il tetto di sicurezza */
+function boxPlan(){
+  const b=boxBounds(), CAP=150;              // x2 layer = ~5 MB max
+  let zmax=Math.min(cellZMax, map.getZoom()+3), n=0;
+  const count=zx=>{let t=0;
+    for(let z=Math.min(9,map.getZoom());z<=zx;z++){
+      const x0=lon2x(b.getWest(),z),x1=lon2x(b.getEast(),z);
+      const y0=lat2y(b.getNorth(),z),y1=lat2y(b.getSouth(),z);
+      t+=(x1-x0+1)*(y1-y0+1);}
+    return t;};
+  n=count(zmax);
+  while(n>CAP && zmax>Math.min(9,map.getZoom())){zmax--;n=count(zmax);}
+  return {b,zmax,zmin:Math.min(9,map.getZoom()),tiles:n*2};
+}
+function showGrid(){                          // ridisegna le aree già salvate
   if(!gridLayer)gridLayer=L.layerGroup().addTo(map);
-  gridLayer.clearLayers();gridRects={};
-  const gz=gridZ(),b=map.getBounds();
-  const x0=lon2x(b.getWest(),gz),x1=lon2x(b.getEast(),gz);
-  const y0=lat2y(b.getNorth(),gz),y1=lat2y(b.getSouth(),gz);
-  for(let gx=x0;gx<=x1;gx++)for(let gy=y0;gy<=y1;gy++){
-    const id=gz+'_'+gx+'_'+gy;
-    const rect=L.rectangle(cellBounds(gz,gx,gy),cellStyle(cellState(id))).addTo(gridLayer);
-    rect._id=id;gridRects[id]=rect;
-    rect.on('click',ev=>{L.DomEvent.stop(ev);toggleCell(id);});
-  }
+  gridLayer.clearLayers();
+  for(const a of savedAreas)
+    L.rectangle([[a.s,a.w],[a.n,a.e]],{color:cv('--live'),weight:1,
+      fillColor:cv('--live'),fillOpacity:.22,interactive:false}).addTo(gridLayer);
   updateGridTxt();
 }
-function paint(id){const r=gridRects[id];if(r)r.setStyle(cellStyle(cellState(id)));}
-function repaintAll(){for(const id in gridRects)paint(id);}
 function updateGridTxt(){
-  const bar=document.getElementById('gridTxt');if(!bar)return;
-  if(dlCurrent){bar.textContent=`Scarico… ${dlPct}%`+(dlQueue.length?` · ${dlQueue.length} in coda`:'');return;}
-  if(dlQueue.length){bar.textContent=`${dlQueue.length} in coda…`;return;}
+  const bar=document.getElementById('gridTxt');if(!bar||!gridOn)return;
+  if(dlBusy){bar.textContent=`Scarico… ${dlPct}%`;return;}
   if(dlLastWarn){bar.textContent=dlLastWarn;dlLastWarn='';setTimeout(updateGridTxt,3500);return;}
-  const gz=gridZ(),[,zmax]=zRange(gz),mb=cellMb(gz);
-  bar.textContent=`Tocca i riquadri · dett. z${zmax} · ~${mb<1?'<1':Math.round(mb)} MB l'uno`;
+  const p=boxPlan();
+  bar.textContent=`Inquadra la zona · z${p.zmax} · ~${Math.max(1,Math.round(p.tiles*0.018))} MB`;
 }
-function toggleCell(id){
-  if(cellsDone.includes(id)||dlCurrent===id)return;
-  const i=dlQueue.indexOf(id);
-  if(i>=0)dlQueue.splice(i,1); else dlQueue.push(id);
-  paint(id);updateGridTxt();pump();
-}
-async function pump(){
-  if(dlBusy)return;dlBusy=true;
-  while(dlQueue.length){
-    const id=dlQueue.shift();dlCurrent=id;dlPct=0;paint(id);updateGridTxt();
-    const errs=await downloadCell(id);
-    if(errs===0){if(!cellsDone.includes(id)){cellsDone.push(id);sput('cells',cellsDone);}}
-    dlCurrent=null;paint(id);refreshOfflineTag();
-    if(errs>0){dlLastWarn=`${errs} tile non scaricate — ritocca il riquadro`;}
-    updateGridTxt();
+async function downloadBox(){
+  if(dlBusy)return;
+  const p=boxPlan();dlBusy=true;dlPct=0;
+  document.getElementById('selGo').disabled=true;
+  document.getElementById('selframe').classList.add('busy');
+  const jobs=[];
+  for(let z=p.zmin;z<=p.zmax;z++){
+    const x0=lon2x(p.b.getWest(),z),x1=lon2x(p.b.getEast(),z);
+    const y0=lat2y(p.b.getNorth(),z),y1=lat2y(p.b.getSouth(),z);
+    for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){
+      jobs.push(['base',`https://tile.openstreetmap.org/${z}/${x}/${y}.png`,z,x,y]);
+      jobs.push(['seamark',`https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,z,x,y]);
+    }
   }
-  dlBusy=false;updateGridTxt();
-}
-function cellTiles(gz,gx,gy){
-  const bb=cellBounds(gz,gx,gy),[zmin,zmax]=zRange(gz),list=[];
-  for(let z=zmin;z<=zmax;z++){
-    const x0=lon2x(bb.getWest(),z),x1=lon2x(bb.getEast(),z);
-    const y0=lat2y(bb.getNorth(),z),y1=lat2y(bb.getSouth(),z);
-    for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)list.push([z,x,y]);
-  }return list;
-}
-async function downloadCell(id){
-  const [gz,gx,gy]=id.split('_').map(Number);
-  const tiles=cellTiles(gz,gx,gy),total=tiles.length*2;let done=0,errs=0,jobs=[];
-  for(const[z,x,y]of tiles){
-    jobs.push(['base',`https://tile.openstreetmap.org/${z}/${x}/${y}.png`,z,x,y]);
-    jobs.push(['seamark',`https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,z,x,y]);
-  }
-  let i=0;
+  const total=jobs.length;let done=0,errs=0,i=0;
   async function worker(){while(i<jobs.length){const j=jobs[i++];
     const r=await fetchStore(j[0],j[1],j[2],j[3],j[4]);
     if(r==='err')errs++;
-    done++;if(done%12===0||done===total){dlPct=Math.round(done/total*100);updateGridTxt();}
-    await new Promise(r=>setTimeout(r,25));}}
+    done++;if(done%10===0||done===total){dlPct=Math.round(done/total*100);updateGridTxt();}
+    await new Promise(s=>setTimeout(s,25));}}
   await Promise.all(Array.from({length:5},worker));
-  return errs;
+  if(errs===0){
+    savedAreas.push({s:p.b.getSouth(),w:p.b.getWest(),n:p.b.getNorth(),e:p.b.getEast()});
+    sput('areas',savedAreas);
+  }else dlLastWarn=`${errs} tile mancanti — riprova`;
+  dlBusy=false;document.getElementById('selGo').disabled=false;
+  document.getElementById('selframe').classList.remove('busy');
+  showGrid();refreshOfflineTag();updateGridTxt();
 }
 function closeGrid(){gridOn=false;if(gridLayer)gridLayer.clearLayers();
+  document.getElementById('selbox').classList.remove('show');
   document.getElementById('gridbar').classList.remove('show');}
 
 /* ---------- GPX ---------- */
@@ -518,13 +509,16 @@ document.getElementById('dlGrid').onclick=()=>{
   document.getElementById('sheet').classList.remove('show');
   if(uiStack.length){uiStack[uiStack.length-1]='grid';try{history.replaceState({ui:'grid'},'');}catch(e){}}
   else uiOpen('grid');
-  gridOn=true;showGrid();document.getElementById('gridbar').classList.add('show');
+  gridOn=true;showGrid();
+  document.getElementById('selbox').classList.add('show');
+  document.getElementById('gridbar').classList.add('show');updateGridTxt();
 };
+document.getElementById('selGo').onclick=downloadBox;
 document.getElementById('gridDone').onclick=uiBack;
-document.getElementById('dlClear').onclick=async()=>{await tclear();cellsDone=[];sput('cells',[]);if(gridOn)showGrid();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
+document.getElementById('dlClear').onclick=async()=>{await tclear();savedAreas=[];sput('areas',[]);if(gridOn)showGrid();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
 document.querySelectorAll('.zbtn').forEach(btn=>btn.onclick=()=>{
   document.querySelectorAll('.zbtn').forEach(b=>b.classList.remove('on'));
-  btn.classList.add('on');cellZMax=+btn.dataset.z;if(gridOn){repaintAll();updateGridTxt();}});
+  btn.classList.add('on');cellZMax=+btn.dataset.z;if(gridOn)updateGridTxt();});
 window.addEventListener('resize',sizeCompass);
 
 /* ---------- boot ---------- */
@@ -535,7 +529,7 @@ window.addEventListener('resize',sizeCompass);
   // ripristina stato salvato
   const st=await sget('track');if(st&&st.length){track=st;trackLine.setLatLngs(track);}
   const wp=await sget('wp');if(wp)setWaypoint(wp[0],wp[1]);
-  const cd=await sget('cells');if(cd&&cd.length)cellsDone=cd;
+  const ar=await sget('areas');if(ar&&ar.length)savedAreas=ar;
   if('serviceWorker'in navigator){try{await navigator.serviceWorker.register('sw.js');}catch(e){}}
 })();
 </script>
