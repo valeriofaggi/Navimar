@@ -189,8 +189,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <script>
 "use strict";
 const HOME=[44.533,14.463], KN=1.943844, NM=1852; // Mali Lošinj (porto base)
-const GRIDZ=12, CELL_ZMIN=9;       // celle allineate alle tile z12
+// celle adattive: la dimensione segue lo zoom della carta
 let cellZMax=16, gridOn=false, gridLayer=null, cellsDone=[];
+let gridRects={}, dlQueue=[], dlCurrent=null, dlBusy=false, dlPct=0, dlLastWarn='';
 let map,seamark,base,vesselMarker,accCircle,trackLine,wpMarker,wpLine;
 let track=[],recording=false,waypoint=null,seamarkOn=true;
 let last={lat:null,lng:null,cog:0,sog:0},followMe=true,demo=false,demoTimer=null,orientHeading=null;
@@ -361,62 +362,111 @@ function lon2x(lon,z){return Math.floor((lon+180)/360*2**z);}
 function lat2y(lat,z){return Math.floor((1-Math.log(Math.tan(toR(lat))+1/Math.cos(toR(lat)))/Math.PI)/2*2**z);}
 function x2lon(x,z){return x/2**z*360-180;}
 function y2lat(y,z){const n=Math.PI-2*Math.PI*y/2**z;return 180/Math.PI*Math.atan(0.5*(Math.exp(n)-Math.exp(-n)));}
-function cellBounds(gx,gy){return L.latLngBounds([y2lat(gy+1,GRIDZ),x2lon(gx,GRIDZ)],[y2lat(gy,GRIDZ),x2lon(gx+1,GRIDZ)]);}
-function cellStyle(done){return done
-  ?{color:cv('--live'),weight:1,fillColor:cv('--live'),fillOpacity:.32}
-  :{color:cv('--wp'),weight:1,dashArray:'4 4',fillColor:cv('--wp'),fillOpacity:.06};}
+function gridZ(){return Math.max(4,Math.min(14,map.getZoom()+1));}
+function cellBounds(gz,gx,gy){return L.latLngBounds([y2lat(gy+1,gz),x2lon(gx,gz)],[y2lat(gy,gz),x2lon(gx+1,gz)]);}
+function zRange(gz){return [Math.min(9,gz), Math.min(cellZMax,gz+3)];}
+function cellMb(gz){const[a,b]=zRange(gz);let n=0;
+  for(let z=a;z<=b;z++)n+=Math.max(1,4**(z-gz));
+  return (n*2*0.018);}
+function cellState(id){
+  if(cellsDone.includes(id))return 'done';
+  const [gz,gx,gy]=id.split('_').map(Number);
+  for(const d of cellsDone){const p=d.split('_').map(Number);if(p.length!==3)continue;
+    const[dz,dx,dy]=p;
+    if(dz<gz){const s=gz-dz;if((gx>>s)===dx&&(gy>>s)===dy)return 'done';}}
+  if(dlCurrent===id)return 'busy';
+  if(dlQueue.includes(id))return 'queued';
+  for(const d of cellsDone){const p=d.split('_').map(Number);if(p.length!==3)continue;
+    const[dz,dx,dy]=p;
+    if(dz>gz){const s=dz-gz;if((dx>>s)===gx&&(dy>>s)===gy)return 'partial';}}
+  return 'idle';
+}
+function cellStyle(st){
+  if(st==='done')   return {color:cv('--live'),weight:1,fillColor:cv('--live'),fillOpacity:.32,dashArray:null};
+  if(st==='busy')   return {color:cv('--wp'),weight:3,fillColor:cv('--wp'),fillOpacity:.30,dashArray:null};
+  if(st==='queued') return {color:cv('--wp'),weight:2,fillColor:cv('--wp'),fillOpacity:.16,dashArray:null};
+  if(st==='partial')return {color:cv('--live'),weight:1,dashArray:'3 5',fillColor:cv('--live'),fillOpacity:.10};
+  return {color:cv('--wp'),weight:1,dashArray:'4 4',fillColor:cv('--wp'),fillOpacity:.06};
+}
 async function fetchStore(layerName,url,z,x,y){
   const key=layerName+'/'+z+'/'+x+'/'+y;
-  const ex=await tget(key);if(ex)return true;
-  try{const r=await fetch(url,{mode:'cors'});if(!r.ok)return false;await tput(key,await r.blob());return true;}
-  catch(e){return false;}
+  const ex=await tget(key);if(ex)return 'ok';
+  for(let att=0;att<2;att++){
+    try{
+      const r=await fetch(url,{mode:'cors'});
+      if(r.status===404)return 'empty';       // tile inesistente: normale su OpenSeaMap
+      if(!r.ok)throw 0;
+      await tput(key,await r.blob());return 'ok';
+    }catch(e){if(att===0)await new Promise(s=>setTimeout(s,500));}
+  }
+  return 'err';
 }
 function showGrid(){
   if(!gridLayer)gridLayer=L.layerGroup().addTo(map);
-  gridLayer.clearLayers();
-  const bar=document.getElementById('gridTxt');
-  if(map.getZoom()<11){bar.textContent='Avvicina la carta (zoom ≥ 11)';return;}
-  const b=map.getBounds();
-  const x0=lon2x(b.getWest(),GRIDZ),x1=lon2x(b.getEast(),GRIDZ);
-  const y0=lat2y(b.getNorth(),GRIDZ),y1=lat2y(b.getSouth(),GRIDZ);
-  if((x1-x0+1)*(y1-y0+1)>160){bar.textContent='Avvicina un po\' la carta';return;}
-  bar.textContent='Tocca i riquadri da scaricare';
+  gridLayer.clearLayers();gridRects={};
+  const gz=gridZ(),b=map.getBounds();
+  const x0=lon2x(b.getWest(),gz),x1=lon2x(b.getEast(),gz);
+  const y0=lat2y(b.getNorth(),gz),y1=lat2y(b.getSouth(),gz);
   for(let gx=x0;gx<=x1;gx++)for(let gy=y0;gy<=y1;gy++){
-    const done=cellsDone.includes(gx+'_'+gy);
-    const rect=L.rectangle(cellBounds(gx,gy),cellStyle(done)).addTo(gridLayer);
-    rect._cell=[gx,gy];
-    rect.on('click',ev=>{L.DomEvent.stop(ev);if(!rect._busy)downloadCell(rect);});
+    const id=gz+'_'+gx+'_'+gy;
+    const rect=L.rectangle(cellBounds(gz,gx,gy),cellStyle(cellState(id))).addTo(gridLayer);
+    rect._id=id;gridRects[id]=rect;
+    rect.on('click',ev=>{L.DomEvent.stop(ev);toggleCell(id);});
   }
+  updateGridTxt();
 }
-function cellTiles(gx,gy){
-  const bb=cellBounds(gx,gy),list=[];
-  for(let z=CELL_ZMIN;z<=cellZMax;z++){
+function paint(id){const r=gridRects[id];if(r)r.setStyle(cellStyle(cellState(id)));}
+function repaintAll(){for(const id in gridRects)paint(id);}
+function updateGridTxt(){
+  const bar=document.getElementById('gridTxt');if(!bar)return;
+  if(dlCurrent){bar.textContent=`Scarico… ${dlPct}%`+(dlQueue.length?` · ${dlQueue.length} in coda`:'');return;}
+  if(dlQueue.length){bar.textContent=`${dlQueue.length} in coda…`;return;}
+  if(dlLastWarn){bar.textContent=dlLastWarn;dlLastWarn='';setTimeout(updateGridTxt,3500);return;}
+  const gz=gridZ(),[,zmax]=zRange(gz),mb=cellMb(gz);
+  bar.textContent=`Tocca i riquadri · dett. z${zmax} · ~${mb<1?'<1':Math.round(mb)} MB l'uno`;
+}
+function toggleCell(id){
+  if(cellsDone.includes(id)||dlCurrent===id)return;
+  const i=dlQueue.indexOf(id);
+  if(i>=0)dlQueue.splice(i,1); else dlQueue.push(id);
+  paint(id);updateGridTxt();pump();
+}
+async function pump(){
+  if(dlBusy)return;dlBusy=true;
+  while(dlQueue.length){
+    const id=dlQueue.shift();dlCurrent=id;dlPct=0;paint(id);updateGridTxt();
+    const errs=await downloadCell(id);
+    if(errs===0){if(!cellsDone.includes(id)){cellsDone.push(id);sput('cells',cellsDone);}}
+    dlCurrent=null;paint(id);refreshOfflineTag();
+    if(errs>0){dlLastWarn=`${errs} tile non scaricate — ritocca il riquadro`;}
+    updateGridTxt();
+  }
+  dlBusy=false;updateGridTxt();
+}
+function cellTiles(gz,gx,gy){
+  const bb=cellBounds(gz,gx,gy),[zmin,zmax]=zRange(gz),list=[];
+  for(let z=zmin;z<=zmax;z++){
     const x0=lon2x(bb.getWest(),z),x1=lon2x(bb.getEast(),z);
     const y0=lat2y(bb.getNorth(),z),y1=lat2y(bb.getSouth(),z);
     for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)list.push([z,x,y]);
   }return list;
 }
-async function downloadCell(rect){
-  const [gx,gy]=rect._cell;rect._busy=true;
-  rect.setStyle({color:cv('--wp'),fillColor:cv('--wp'),fillOpacity:.28,dashArray:null});
-  const tiles=cellTiles(gx,gy),total=tiles.length*2;let done=0,ok=0;
-  const bar=document.getElementById('gridTxt'),jobs=[];
+async function downloadCell(id){
+  const [gz,gx,gy]=id.split('_').map(Number);
+  const tiles=cellTiles(gz,gx,gy),total=tiles.length*2;let done=0,errs=0,jobs=[];
   for(const[z,x,y]of tiles){
     jobs.push(['base',`https://tile.openstreetmap.org/${z}/${x}/${y}.png`,z,x,y]);
     jobs.push(['seamark',`https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,z,x,y]);
   }
   let i=0;
-  async function worker(){while(i<jobs.length){const j=jobs[i++];const r=await fetchStore(j[0],j[1],j[2],j[3],j[4]);
-    if(r)ok++;done++;if(done%12===0||done===total)bar.textContent=`Scarico… ${Math.round(done/total*100)}%`;
+  async function worker(){while(i<jobs.length){const j=jobs[i++];
+    const r=await fetchStore(j[0],j[1],j[2],j[3],j[4]);
+    if(r==='err')errs++;
+    done++;if(done%12===0||done===total){dlPct=Math.round(done/total*100);updateGridTxt();}
     await new Promise(r=>setTimeout(r,25));}}
-  await Promise.all(Array.from({length:6},worker));
-  if(!cellsDone.includes(gx+'_'+gy)){cellsDone.push(gx+'_'+gy);sput('cells',cellsDone);}
-  rect._busy=false;rect.setStyle(cellStyle(true));
-  bar.textContent='Riquadro salvato ✓ — tocca il prossimo';
-  refreshOfflineTag();
+  await Promise.all(Array.from({length:5},worker));
+  return errs;
 }
-function openGrid(){document.getElementById('sheet').classList.remove('show');gridOn=true;showGrid();
-  document.getElementById('gridbar').classList.add('show');}
 function closeGrid(){gridOn=false;if(gridLayer)gridLayer.clearLayers();
   document.getElementById('gridbar').classList.remove('show');}
 
@@ -474,7 +524,7 @@ document.getElementById('gridDone').onclick=uiBack;
 document.getElementById('dlClear').onclick=async()=>{await tclear();cellsDone=[];sput('cells',[]);if(gridOn)showGrid();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
 document.querySelectorAll('.zbtn').forEach(btn=>btn.onclick=()=>{
   document.querySelectorAll('.zbtn').forEach(b=>b.classList.remove('on'));
-  btn.classList.add('on');cellZMax=+btn.dataset.z;});
+  btn.classList.add('on');cellZMax=+btn.dataset.z;if(gridOn){repaintAll();updateGridTxt();}});
 window.addEventListener('resize',sizeCompass);
 
 /* ---------- boot ---------- */

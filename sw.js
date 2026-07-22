@@ -1,6 +1,6 @@
 /* Rotta — service worker: mette in cache il guscio dell'app per l'avvio offline.
    Le TILE della mappa NON stanno qui: sono in IndexedDB (vedi index.html). */
-const SHELL = 'rotta-shell-v3';
+const SHELL = 'rotta-shell-v6';
 const SHELL_FILES = [
   './',
   './index.html',
