@@ -1,5 +1,4 @@
 <!DOCTYPE html>
-
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -104,6 +103,17 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 #progWrap.show{display:block}
 #progBar{height:100%;width:0;background:var(--live);transition:width .2s}
 #progTxt{font-size:12px;color:var(--dim);font-family:"Martian Mono";min-height:16px}
+.zsel{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);margin:2px 0 14px}
+.zbtn{padding:7px 12px;border-radius:9px;border:1px solid var(--line);background:transparent;
+  color:var(--ink);font-family:"Martian Mono";font-size:13px;font-weight:600;cursor:pointer}
+.zbtn.on{background:var(--live);color:var(--bg);border-color:transparent}
+#gridbar{position:absolute;left:50%;transform:translateX(-50%);top:calc(74px + env(safe-area-inset-top));
+  z-index:700;display:none;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);
+  border-radius:12px;padding:8px 10px 8px 14px;box-shadow:var(--shadow);font-size:13px;max-width:92vw}
+#gridbar.show{display:flex}
+#gridbar b{color:var(--wp);font-family:"Martian Mono"}
+#gridDone{background:var(--live);color:var(--bg);border:none;border-radius:9px;padding:7px 14px;
+  font-family:"Barlow Semi Condensed";font-weight:700;font-size:14px;cursor:pointer}
 
 #start{position:absolute;inset:0;z-index:900;background:rgba(4,14,20,.94);display:flex;flex-direction:column;
   align-items:center;justify-content:center;gap:16px;text-align:center;padding:28px}
@@ -121,6 +131,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <div id="compass"><canvas id="compassCanvas"></canvas></div>
 <div id="status"><span id="gpsdot"></span><span id="statusTxt">GPS in attesa</span></div>
 <div id="demoBadge">◈ DEMO</div>
+<div id="gridbar"><span id="gridTxt">Tocca i riquadri da scaricare</span><button id="gridDone">Fine</button></div>
 
 <div id="tools">
   <div class="btn" id="btnCenter" title="Centra"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div>
@@ -150,17 +161,19 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 <!-- download sheet -->
 <div id="sheet">
   <div class="card">
-    <h2>Scarica quest'area</h2>
-    <p>Salva le tile dell'inquadratura attuale per navigare senza rete. Tieni l'area piccola: i server pubblici OSM/OpenSeaMap non sono pensati per grandi download.</p>
-    <div class="zrow"><label>Zoom min</label><input type="range" id="zmin" min="8" max="17" value="10"><span class="zval" id="zminV">10</span></div>
-    <div class="zrow"><label>Zoom max</label><input type="range" id="zmax" min="8" max="17" value="15"><span class="zval" id="zmaxV">15</span></div>
-    <div class="est"><span>Tile stimate <b id="estTiles">—</b></span><span>~<b id="estMb">—</b> MB</span></div>
+    <h2>Scarica aree offline</h2>
+    <p>Tocca "Seleziona sulla carta": compare una griglia di riquadri sulla zona inquadrata. Tocca i riquadri che ti servono per salvarli a tutto zoom, uno alla volta (~10&nbsp;MB l'uno). I riquadri verdi sono già in memoria.</p>
+    <div class="zsel">Dettaglio massimo:
+      <button class="zbtn" data-z="14">z14</button>
+      <button class="zbtn" data-z="15">z15</button>
+      <button class="zbtn on" data-z="16">z16</button>
+    </div>
     <div id="progWrap"><div id="progBar"></div></div>
     <div id="progTxt"></div>
     <div class="actions">
       <button id="dlCancel">Chiudi</button>
       <button id="dlClear" class="danger">Svuota cache</button>
-      <button id="dlGo" class="primary">Scarica</button>
+      <button id="dlGrid" class="primary">Seleziona sulla carta</button>
     </div>
   </div>
 </div>
@@ -175,7 +188,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 
 <script>
 "use strict";
-const HOME=[42.86,10.44], KN=1.943844, NM=1852; // Canale di Piombino (area test)
+const HOME=[44.533,14.463], KN=1.943844, NM=1852; // Mali Lošinj (porto base)
+const GRIDZ=12, CELL_ZMIN=9;       // celle allineate alle tile z12
+let cellZMax=16, gridOn=false, gridLayer=null, cellsDone=[];
 let map,seamark,base,vesselMarker,accCircle,trackLine,wpMarker,wpLine;
 let track=[],recording=false,waypoint=null,seamarkOn=true;
 let last={lat:null,lng:null,cog:0,sog:0},followMe=true,demo=false,demoTimer=null,orientHeading=null;
@@ -234,8 +249,8 @@ function initMap(){
     {maxZoom:18,layerName:'seamark',attribution:'© OpenSeaMap'}).addTo(map);
   trackLine=L.polyline([],{color:cv('--live'),weight:3,opacity:.85}).addTo(map);
   map.on('movestart',()=>{followMe=false;});
-  map.on('click',e=>setWaypoint(e.latlng.lat,e.latlng.lng));
-  map.on('moveend',updateEstimate);
+  map.on('click',e=>{if(gridOn)return;setWaypoint(e.latlng.lat,e.latlng.lng);});
+  map.on('moveend',()=>{if(gridOn)showGrid();});
 }
 function cv(v){return getComputedStyle(document.body).getPropertyValue(v).trim();}
 
@@ -341,47 +356,69 @@ function startDemo(){hideStart();demo=true;document.getElementById('demoBadge').
 function setStatus(t,m){document.getElementById('statusTxt').textContent=t;const d=document.getElementById('gpsdot');
   d.className='';if(m==='live')d.classList.add('live');if(m==='demo')d.classList.add('demo');}
 
-/* ---------- Download area ---------- */
+/* ---------- Download: griglia a riquadri ---------- */
 function lon2x(lon,z){return Math.floor((lon+180)/360*2**z);}
 function lat2y(lat,z){return Math.floor((1-Math.log(Math.tan(toR(lat))+1/Math.cos(toR(lat)))/Math.PI)/2*2**z);}
-function tileList(){
-  const b=map.getBounds(),zmin=+document.getElementById('zmin').value,zmax=+document.getElementById('zmax').value;
-  const list=[];
-  for(let z=zmin;z<=zmax;z++){
-    const x0=lon2x(b.getWest(),z),x1=lon2x(b.getEast(),z),y0=lat2y(b.getNorth(),z),y1=lat2y(b.getSouth(),z);
-    for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)list.push([z,x,y]);
-  }return list;
-}
-function updateEstimate(){
-  const n=tileList().length*2; // base+seamark
-  document.getElementById('estTiles').textContent=n.toLocaleString('it-IT');
-  document.getElementById('estMb').textContent=(n*0.018).toFixed(0);
-  const go=document.getElementById('dlGo');go.disabled=n>12000;go.style.opacity=n>12000?.4:1;
-  document.getElementById('estTiles').style.color=n>12000?cv('--alarm'):cv('--wp');
-}
+function x2lon(x,z){return x/2**z*360-180;}
+function y2lat(y,z){const n=Math.PI-2*Math.PI*y/2**z;return 180/Math.PI*Math.atan(0.5*(Math.exp(n)-Math.exp(-n)));}
+function cellBounds(gx,gy){return L.latLngBounds([y2lat(gy+1,GRIDZ),x2lon(gx,GRIDZ)],[y2lat(gy,GRIDZ),x2lon(gx+1,GRIDZ)]);}
+function cellStyle(done){return done
+  ?{color:cv('--live'),weight:1,fillColor:cv('--live'),fillOpacity:.32}
+  :{color:cv('--wp'),weight:1,dashArray:'4 4',fillColor:cv('--wp'),fillOpacity:.06};}
 async function fetchStore(layerName,url,z,x,y){
   const key=layerName+'/'+z+'/'+x+'/'+y;
   const ex=await tget(key);if(ex)return true;
   try{const r=await fetch(url,{mode:'cors'});if(!r.ok)return false;await tput(key,await r.blob());return true;}
   catch(e){return false;}
 }
-async function downloadArea(){
-  const tiles=tileList();const total=tiles.length*2;let done=0,ok=0;
-  const pw=document.getElementById('progWrap'),pb=document.getElementById('progBar'),pt=document.getElementById('progTxt');
-  pw.classList.add('show');document.getElementById('dlGo').disabled=true;
-  const jobs=[];
+function showGrid(){
+  if(!gridLayer)gridLayer=L.layerGroup().addTo(map);
+  gridLayer.clearLayers();
+  const bar=document.getElementById('gridTxt');
+  if(map.getZoom()<11){bar.textContent='Avvicina la carta (zoom ≥ 11)';return;}
+  const b=map.getBounds();
+  const x0=lon2x(b.getWest(),GRIDZ),x1=lon2x(b.getEast(),GRIDZ);
+  const y0=lat2y(b.getNorth(),GRIDZ),y1=lat2y(b.getSouth(),GRIDZ);
+  if((x1-x0+1)*(y1-y0+1)>160){bar.textContent='Avvicina un po\' la carta';return;}
+  bar.textContent='Tocca i riquadri da scaricare';
+  for(let gx=x0;gx<=x1;gx++)for(let gy=y0;gy<=y1;gy++){
+    const done=cellsDone.includes(gx+'_'+gy);
+    const rect=L.rectangle(cellBounds(gx,gy),cellStyle(done)).addTo(gridLayer);
+    rect._cell=[gx,gy];
+    rect.on('click',ev=>{L.DomEvent.stop(ev);if(!rect._busy)downloadCell(rect);});
+  }
+}
+function cellTiles(gx,gy){
+  const bb=cellBounds(gx,gy),list=[];
+  for(let z=CELL_ZMIN;z<=cellZMax;z++){
+    const x0=lon2x(bb.getWest(),z),x1=lon2x(bb.getEast(),z);
+    const y0=lat2y(bb.getNorth(),z),y1=lat2y(bb.getSouth(),z);
+    for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)list.push([z,x,y]);
+  }return list;
+}
+async function downloadCell(rect){
+  const [gx,gy]=rect._cell;rect._busy=true;
+  rect.setStyle({color:cv('--wp'),fillColor:cv('--wp'),fillOpacity:.28,dashArray:null});
+  const tiles=cellTiles(gx,gy),total=tiles.length*2;let done=0,ok=0;
+  const bar=document.getElementById('gridTxt'),jobs=[];
   for(const[z,x,y]of tiles){
     jobs.push(['base',`https://tile.openstreetmap.org/${z}/${x}/${y}.png`,z,x,y]);
     jobs.push(['seamark',`https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,z,x,y]);
   }
-  const POOL=6;let i=0;
+  let i=0;
   async function worker(){while(i<jobs.length){const j=jobs[i++];const r=await fetchStore(j[0],j[1],j[2],j[3],j[4]);
-    if(r)ok++;done++;if(done%15===0||done===total){pb.style.width=(done/total*100)+'%';
-      pt.textContent=`${done}/${total} tile · ${ok} salvate`;}await new Promise(r=>setTimeout(r,25));}}
-  await Promise.all(Array.from({length:POOL},worker));
-  pb.style.width='100%';pt.textContent=`Completato: ${ok} tile in memoria.`;
-  document.getElementById('dlGo').disabled=false;refreshOfflineTag();
+    if(r)ok++;done++;if(done%12===0||done===total)bar.textContent=`Scarico… ${Math.round(done/total*100)}%`;
+    await new Promise(r=>setTimeout(r,25));}}
+  await Promise.all(Array.from({length:6},worker));
+  if(!cellsDone.includes(gx+'_'+gy)){cellsDone.push(gx+'_'+gy);sput('cells',cellsDone);}
+  rect._busy=false;rect.setStyle(cellStyle(true));
+  bar.textContent='Riquadro salvato ✓ — tocca il prossimo';
+  refreshOfflineTag();
 }
+function openGrid(){document.getElementById('sheet').classList.remove('show');gridOn=true;showGrid();
+  document.getElementById('gridbar').classList.add('show');}
+function closeGrid(){gridOn=false;if(gridLayer)gridLayer.clearLayers();
+  document.getElementById('gridbar').classList.remove('show');}
 
 /* ---------- GPX ---------- */
 function exportGpx(){
@@ -416,16 +453,28 @@ document.getElementById('btnLayer').classList.add('on');
 document.getElementById('btnNight').onclick=()=>{document.body.classList.toggle('night');
   if(accCircle)accCircle.setStyle({color:cv('--live'),fillColor:cv('--live')});trackLine.setStyle({color:cv('--live')});
   if(wpLine)wpLine.setStyle({color:cv('--wp')});const vg=document.querySelector('#vg');if(vg)vg.querySelector('path').setAttribute('fill',cv('--live'));drawCompass(last.cog||0);};
-document.getElementById('btnDl').onclick=()=>{document.getElementById('sheet').classList.add('show');updateEstimate();};
-document.getElementById('dlCancel').onclick=()=>document.getElementById('sheet').classList.remove('show');
-document.getElementById('dlGo').onclick=downloadArea;
-document.getElementById('dlClear').onclick=async()=>{await tclear();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
-['zmin','zmax'].forEach(id=>document.getElementById(id).addEventListener('input',e=>{
-  document.getElementById(id+'V').textContent=e.target.value;
-  const zmin=document.getElementById('zmin'),zmax=document.getElementById('zmax');
-  if(+zmin.value>+zmax.value){if(id==='zmin')zmax.value=zmin.value;else zmin.value=zmax.value;
-    document.getElementById('zminV').textContent=zmin.value;document.getElementById('zmaxV').textContent=zmax.value;}
-  updateEstimate();}));
+/* ---------- tasto indietro: chiude i pannelli, non esce dall'app ---------- */
+let uiStack=[];
+function uiOpen(name){uiStack.push(name);try{history.pushState({ui:name},'');}catch(e){}}
+function uiBack(){if(uiStack.length)history.back();}
+window.addEventListener('popstate',()=>{
+  const top=uiStack.pop();
+  if(top==='sheet')document.getElementById('sheet').classList.remove('show');
+  else if(top==='grid')closeGrid();
+});
+document.getElementById('btnDl').onclick=()=>{document.getElementById('sheet').classList.add('show');uiOpen('sheet');};
+document.getElementById('dlCancel').onclick=uiBack;
+document.getElementById('dlGrid').onclick=()=>{
+  document.getElementById('sheet').classList.remove('show');
+  if(uiStack.length){uiStack[uiStack.length-1]='grid';try{history.replaceState({ui:'grid'},'');}catch(e){}}
+  else uiOpen('grid');
+  gridOn=true;showGrid();document.getElementById('gridbar').classList.add('show');
+};
+document.getElementById('gridDone').onclick=uiBack;
+document.getElementById('dlClear').onclick=async()=>{await tclear();cellsDone=[];sput('cells',[]);if(gridOn)showGrid();refreshOfflineTag();document.getElementById('progTxt').textContent='Cache svuotata.';};
+document.querySelectorAll('.zbtn').forEach(btn=>btn.onclick=()=>{
+  document.querySelectorAll('.zbtn').forEach(b=>b.classList.remove('on'));
+  btn.classList.add('on');cellZMax=+btn.dataset.z;});
 window.addEventListener('resize',sizeCompass);
 
 /* ---------- boot ---------- */
@@ -436,6 +485,7 @@ window.addEventListener('resize',sizeCompass);
   // ripristina stato salvato
   const st=await sget('track');if(st&&st.length){track=st;trackLine.setLatLngs(track);}
   const wp=await sget('wp');if(wp)setWaypoint(wp[0],wp[1]);
+  const cd=await sget('cells');if(cd&&cd.length)cellsDone=cd;
   if('serviceWorker'in navigator){try{await navigator.serviceWorker.register('sw.js');}catch(e){}}
 })();
 </script>
